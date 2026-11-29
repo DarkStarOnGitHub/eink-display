@@ -31,7 +31,67 @@ def rich(rt):
         if a["color"].startswith("red"): txt = f'<span class="red">{txt}</span>'
         s += txt
     return s
+MAX_ROWS = 8          # rows that fit on 480px; raise/lower to taste
+MAX_COLS = 4          # columns beyond this are dropped
+HIDE_COLS = set()     # e.g. {"Notes", "Created"}: property names to skip
 
+def prop_text(p):
+    t = p["type"]; v = p[t]
+    if t in ("title", "rich_text"):
+        return html.escape("".join(x["plain_text"] for x in v))
+    if t in ("select", "status"):
+        if not v: return ""
+        name = html.escape(v["name"])
+        return f'<span class="red">{name}</span>' if v.get("color") == "red" else name
+    if t == "multi_select":
+        return html.escape(", ".join(o["name"] for o in v))
+    if t == "number":
+        return "" if v is None else str(v)
+    if t == "checkbox":
+        return "☑" if v else "☐"
+    if t == "date":
+        if not v: return ""
+        s = v["start"][:10]
+        return s + (" → " + v["end"][:10] if v.get("end") else "")
+    if t == "people":
+        return html.escape(", ".join(x.get("name") or "?" for x in v))
+    if t in ("url", "email", "phone_number"):
+        return html.escape(v or "")
+    if t in ("created_time", "last_edited_time"):
+        return v[:10]
+    if t == "relation":
+        return f"{len(v)} linked" if v else ""
+    if t == "formula":
+        ft = v["type"]
+        return prop_text({"type": ft, ft: v[ft]}) if ft in ("string", "number", "boolean", "date") and ft != "string" and ft != "boolean" else (
+            html.escape(v["string"] or "") if ft == "string" else
+            ("☑" if v["boolean"] else "☐") if ft == "boolean" else "")
+    return ""   # rollup, files, etc. are skipped
+
+def db_html(b):
+    title = b["child_database"].get("title", "")
+    r = requests.post(f"https://api.notion.com/v1/databases/{b['id']}/query",
+                      headers={**HEAD, "Content-Type": "application/json"},
+                      json={"page_size": MAX_ROWS}, timeout=30)
+    r.raise_for_status()
+    rows = r.json()["results"]
+    if not rows:
+        return f"<h3>{html.escape(title)}</h3><p>(empty)</p>"
+
+    props = rows[0]["properties"]
+    cols = [k for k, v in props.items() if v["type"] == "title"]          # title first
+    cols += [k for k, v in props.items() if v["type"] != "title" and k not in HIDE_COLS]
+    cols = cols[:MAX_COLS]
+
+    out = [f"<h3>{html.escape(title)}</h3><table><tr>"]
+    out += [f"<th>{html.escape(c)}</th>" for c in cols]
+    out.append("</tr>")
+    for row in rows:
+        out.append("<tr>" + "".join(
+            f"<td>{prop_text(row['properties'][c]) if c in row['properties'] else ''}</td>"
+            for c in cols) + "</tr>")
+    out.append("</table>")
+    return "".join(out)
 def block_html(b):
     t = b["type"]; d = b[t]
     if t in ("heading_1", "heading_2", "heading_3"):
@@ -53,6 +113,8 @@ def block_html(b):
             out.append(f"<tr>{cells}</tr>")
         out.append("</table>")
         return "".join(out)
+    if t == "child_database":
+        return db_html(b)
     return ""
 
 body = "\n".join(block_html(b) for b in fetch_blocks(PAGE_ID))
