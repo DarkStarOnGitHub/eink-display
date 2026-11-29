@@ -43,6 +43,16 @@ def block_html(b):
         return f"<p>{box} {rich(d['rich_text'])}</p>"
     if t in ("bulleted_list_item", "numbered_list_item"):
         return f"<p>• {rich(d['rich_text'])}</p>"
+    if t == "table":
+        rows = fetch_blocks(b["id"])
+        has_header = d.get("has_column_header", False)
+        out = ["<table>"]
+        for i, row in enumerate(rows):
+            tag = "th" if (has_header and i == 0) else "td"
+            cells = "".join(f"<{tag}>{rich(c)}</{tag}>" for c in row["table_row"]["cells"])
+            out.append(f"<tr>{cells}</tr>")
+        out.append("</table>")
+        return "".join(out)
     return ""
 
 body = "\n".join(block_html(b) for b in fetch_blocks(PAGE_ID))
@@ -54,6 +64,9 @@ body{{font-family:'DejaVu Sans',Arial,sans-serif;font-size:22px;line-height:1.3;
 h1{{font-size:34px;margin:0 0 8px;border-bottom:3px solid #000}}
 h2{{font-size:28px;margin:8px 0}} h3{{font-size:24px;margin:6px 0}}
 p{{margin:4px 0}} .red{{color:#f00}}
+table{{border-collapse:collapse;width:100%;margin:6px 0;font-size:20px}}
+th,td{{border:2px solid #000;padding:3px 6px;text-align:left}}
+th{{border-bottom:3px solid #000}}
 </style></head><body>{body}</body></html>"""
 
 with sync_playwright() as p:
