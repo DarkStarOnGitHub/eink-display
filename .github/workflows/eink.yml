@@ -1,0 +1,41 @@
+name: Update e-ink frame
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: eink
+  cancel-in-progress: true
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          pip install requests playwright pillow numpy
+          playwright install --with-deps chromium
+
+      - name: Render
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_PAGE_ID: ${{ secrets.NOTION_PAGE_ID }}
+        run: python render.py
+
+      - name: Commit if changed
+        run: |
+          git config user.name "eink-bot"
+          git config user.email "eink-bot@users.noreply.github.com"
+          git add out/
+          git diff --cached --quiet || (git commit -m "Update e-ink frame" && git push)
