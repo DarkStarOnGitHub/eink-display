@@ -1,0 +1,81 @@
+import os, io, html, requests
+import numpy as np
+from PIL import Image
+from playwright.sync_api import sync_playwright
+
+W, H = 800, 480
+TOKEN = os.environ["NOTION_TOKEN"]
+PAGE_ID = os.environ["NOTION_PAGE_ID"]
+HEAD = {"Authorization": f"Bearer {TOKEN}", "Notion-Version": "2022-06-28"}
+
+def fetch_blocks(block_id):
+    out, cursor = [], None
+    while True:
+        params = {"page_size": 100}
+        if cursor: params["start_cursor"] = cursor
+        r = requests.get(f"https://api.notion.com/v1/blocks/{block_id}/children",
+                         headers=HEAD, params=params, timeout=30)
+        r.raise_for_status()
+        j = r.json()
+        out += j["results"]
+        if not j.get("has_more"): return out
+        cursor = j["next_cursor"]
+
+def rich(rt):
+    s = ""
+    for t in rt:
+        txt = html.escape(t["plain_text"])
+        a = t["annotations"]
+        if a["bold"]: txt = f"<b>{txt}</b>"
+        if a["italic"]: txt = f"<i>{txt}</i>"
+        if a["color"].startswith("red"): txt = f'<span class="red">{txt}</span>'
+        s += txt
+    return s
+
+def block_html(b):
+    t = b["type"]; d = b[t]
+    if t in ("heading_1", "heading_2", "heading_3"):
+        return f"<h{t[-1]}>{rich(d['rich_text'])}</h{t[-1]}>"
+    if t == "paragraph":
+        return f"<p>{rich(d['rich_text'])}</p>"
+    if t == "to_do":
+        box = "☑" if d["checked"] else "☐"
+        return f"<p>{box} {rich(d['rich_text'])}</p>"
+    if t in ("bulleted_list_item", "numbered_list_item"):
+        return f"<p>• {rich(d['rich_text'])}</p>"
+    return ""
+
+body = "\n".join(block_html(b) for b in fetch_blocks(PAGE_ID))
+
+page = f"""<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{{margin:0;padding:0;width:{W}px;height:{H}px;overflow:hidden;background:#fff;color:#000}}
+body{{font-family:'DejaVu Sans',Arial,sans-serif;font-size:22px;line-height:1.3;
+     padding:16px;box-sizing:border-box;-webkit-font-smoothing:none}}
+h1{{font-size:34px;margin:0 0 8px;border-bottom:3px solid #000}}
+h2{{font-size:28px;margin:8px 0}} h3{{font-size:24px;margin:6px 0}}
+p{{margin:4px 0}} .red{{color:#f00}}
+</style></head><body>{body}</body></html>"""
+
+with sync_playwright() as p:
+    br = p.chromium.launch()
+    pg = br.new_page(viewport={"width": W, "height": H}, device_scale_factor=1)
+    pg.set_content(page)
+    png = pg.screenshot(clip={"x": 0, "y": 0, "width": W, "height": H})
+    br.close()
+
+img = np.array(Image.open(io.BytesIO(png)).convert("RGB")).astype(int)
+r, g, b = img[..., 0], img[..., 1], img[..., 2]
+lum = 0.299 * r + 0.587 * g + 0.114 * b
+
+red = (r > 150) & (g < 110) & (b < 110)
+black = ~red & (lum < 140)
+white = ~red & ~black
+
+os.makedirs("out", exist_ok=True)
+for name, mask in (("black", black), ("white", white), ("red", red)):
+    data = np.packbits(mask, axis=1).tobytes()   # 1 bit/pixel, MSB first, row-major
+    assert len(data) == 48000, len(data)
+    open(f"out/{name}.bin", "wb").write(data)
+
+Image.open(io.BytesIO(png)).save("out/preview.png")
+print("done")
